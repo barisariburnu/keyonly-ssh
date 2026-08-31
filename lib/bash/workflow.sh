@@ -79,6 +79,7 @@ keyonly_write_report() {
   } > "$report"
   chmod 600 -- "$report" 2>/dev/null || true
   if grep -Eq 'BEGIN (OPENSSH|RSA|EC|DSA) PRIVATE KEY|AAAAC3|password=|passphrase=' "$report" 2>/dev/null; then rm -f "$report"; return 20; fi
+  # shellcheck disable=SC2034 # Public workflow state consumed by callers.
   KEYONLY_REPORT_PATH="$report"
   if [[ "${KEYONLY_JSON:-0}" == 1 ]]; then
     keyonly_json_escape "$report"; local json_report="$KEYONLY_JSON_VALUE"

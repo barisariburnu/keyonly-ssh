@@ -30,7 +30,6 @@ done
 test_mode="${KEYONLY_TEST_MODE:-0}"
 if [[ "$test_mode" == 1 ]]; then
   target_uid="$(id -u)"
-  target_gid="$(id -g)"
   target_home="${KEYONLY_TEST_HOME:?KEYONLY_TEST_HOME is required in test mode}"
   if [[ -n "${KEYONLY_TEST_BIN:-}" ]]; then
     ssh_keygen_exec="$KEYONLY_TEST_BIN/ssh-keygen"
@@ -39,7 +38,7 @@ if [[ "$test_mode" == 1 ]]; then
   fi
 else
   passwd_record="$(getent passwd "$target_user")" || fail 20 'target user does not exist'
-  IFS=: read -r _ _ target_uid target_gid _ target_home _ <<< "$passwd_record"
+  IFS=: read -r _ _ target_uid _ _ target_home _ <<< "$passwd_record"
   ssh_keygen_exec="$(command -v ssh-keygen)" || fail 20 'ssh-keygen was not found'
 fi
 [[ -x "$ssh_keygen_exec" ]] || fail 20 'ssh-keygen is not executable'

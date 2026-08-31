@@ -141,7 +141,7 @@ keyonly_build_bootstrap_args() {
     -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
     -o "UserKnownHostsFile=$KEYONLY_KNOWN_HOSTS"
     -o "ConnectTimeout=${KEYONLY_CONFIG[KEYONLY_CONNECT_TIMEOUT_SECONDS]}"
-    -o BatchMode=no -o PreferredAuthentications=publickey,password,keyboard-interactive
+    -o BatchMode=no -o 'PreferredAuthentications=publickey,password,keyboard-interactive'
   )
 }
 
@@ -162,7 +162,7 @@ keyonly_scp_bootstrap_to() {
     -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
     -o "UserKnownHostsFile=$KEYONLY_KNOWN_HOSTS"
     -o "ConnectTimeout=${KEYONLY_CONFIG[KEYONLY_CONNECT_TIMEOUT_SECONDS]}"
-    -o BatchMode=no -o PreferredAuthentications=publickey,password,keyboard-interactive
+    -o BatchMode=no -o 'PreferredAuthentications=publickey,password,keyboard-interactive'
   )
   "$KEYONLY_SCP_EXE" "${args[@]}" "$local_path" "$KEYONLY_TARGET:$remote_path" || return 40
 }

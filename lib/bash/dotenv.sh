@@ -36,7 +36,7 @@ keyonly_resolve_local_paths() {
   env_dir="$(cd "$env_parent" && pwd -P)" || return 1
   for path_key in KEYONLY_PRIVATE_KEY_PATH KEYONLY_PUBLIC_KEY_PATH; do
     value="${KEYONLY_CONFIG[$path_key]}"
-    if [[ "$value" == '~/'* ]]; then
+    if [[ "${value:0:2}" == $'\x7e/' ]]; then
       value="$HOME/${value:2}"
     elif [[ "$value" != /* ]]; then
       value="$env_dir/$value"
@@ -73,7 +73,7 @@ validate_keyonly_config() {
 }
 
 load_keyonly_env() {
-  local file="$1" line key value
+  local file="$1" line key value literal_dollar_paren=$'\x24(' literal_backtick=$'\x60' literal_dollar_brace=$'\x24{'
   [[ -f "$file" ]] || return 10
   KEYONLY_CONFIG=()
   while IFS= read -r line || [[ -n "$line" ]]; do
@@ -83,7 +83,7 @@ load_keyonly_env() {
     value="${BASH_REMATCH[2]}"
     [[ " $KEYONLY_ALLOWED_KEYS " == *" $key "* ]] || return 10
     [[ -z "${KEYONLY_CONFIG[$key]+x}" ]] || return 10
-    [[ "$value" != *'$('* && "$value" != *'`'* && "$value" != *'${'* ]] || return 10
+    [[ "$value" != *"$literal_dollar_paren"* && "$value" != *"$literal_backtick"* && "$value" != *"$literal_dollar_brace"* ]] || return 10
     keyonly_unquote_literal "$value" || return 10
     KEYONLY_CONFIG["$key"]="$KEYONLY_LITERAL"
   done < "$file"
