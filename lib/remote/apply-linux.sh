@@ -124,6 +124,7 @@ printf '%s\n' \
   'PubkeyAuthentication yes' \
   'PasswordAuthentication no' \
   'KbdInteractiveAuthentication no' \
+  'ChallengeResponseAuthentication no' \
   'AuthenticationMethods publickey' > "$managed_tmp"
 chmod 600 -- "$managed_tmp" 2>/dev/null || [[ "$test_mode" == 1 ]] || fail 70 'managed file mode could not be set'
 managed_changed=1

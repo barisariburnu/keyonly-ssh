@@ -48,7 +48,7 @@ keyonly_prepare_known_hosts() {
 
   local scan_file="$KEYONLY_RUNTIME_DIR/known_hosts.scan"
   local final_file="$KEYONLY_RUNTIME_DIR/known_hosts"
-  local keygen_output fingerprint='' fingerprint_line match_count=0
+  local keygen_output fingerprint='' candidate fingerprint_line match_count=0
   : > "$scan_file"
   chmod 600 -- "$scan_file" || return 20
   if ! "$KEYONLY_KEYSCAN_EXE" \
@@ -72,14 +72,16 @@ keyonly_prepare_known_hosts() {
   }
   while IFS= read -r fingerprint_line; do
     if [[ "$fingerprint_line" =~ (SHA256:[A-Za-z0-9+/]{43}=?)([[:space:]]|$) ]]; then
-      fingerprint="${BASH_REMATCH[1]}"
+      candidate="${BASH_REMATCH[1]}"
+      [[ -z "$fingerprint" || "$fingerprint" == "$candidate" ]] || { match_count=0; break; }
+      fingerprint="$candidate"
       match_count=$((match_count + 1))
     else
       match_count=0
       break
     fi
   done <<< "$keygen_output"
-  if (( match_count != 1 )); then
+  if (( match_count < 1 )); then
     rm -f -- "$scan_file"
     keyonly_transport_error 30 'host key fingerprint output was invalid'
     return 30
@@ -119,6 +121,68 @@ keyonly_ssh() {
     keyonly_transport_error 40 'SSH command failed'
     return 40
   }
+}
+
+keyonly_ssh_tty() {
+  keyonly_resolve_ssh_commands || return $?
+  keyonly_build_ssh_args || return $?
+  keyonly_target
+  local status
+  "$KEYONLY_SSH_EXE" -tt "${KEYONLY_SSH_ARGS[@]}" "$KEYONLY_TARGET" "$@" || {
+    status=$?
+    case "$status" in 20|30|40|50|60|70|80|81|90) return "$status" ;; 1) return 50 ;; *) return 40 ;; esac
+  }
+}
+
+keyonly_build_bootstrap_args() {
+  [[ -n "${KEYONLY_KNOWN_HOSTS:-}" && -f "$KEYONLY_KNOWN_HOSTS" ]] || return 30
+  KEYONLY_BOOTSTRAP_ARGS=(
+    -p "${KEYONLY_CONFIG[KEYONLY_PORT]}" -i "${KEYONLY_CONFIG[KEYONLY_PRIVATE_KEY_PATH]}"
+    -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
+    -o "UserKnownHostsFile=$KEYONLY_KNOWN_HOSTS"
+    -o "ConnectTimeout=${KEYONLY_CONFIG[KEYONLY_CONNECT_TIMEOUT_SECONDS]}"
+    -o BatchMode=no -o PreferredAuthentications=publickey,password,keyboard-interactive
+  )
+}
+
+keyonly_ssh_bootstrap() {
+  keyonly_resolve_ssh_commands || return $?
+  keyonly_build_bootstrap_args || return $?
+  keyonly_target
+  "$KEYONLY_SSH_EXE" "${KEYONLY_BOOTSTRAP_ARGS[@]}" "$KEYONLY_TARGET" "$@" || return 40
+}
+
+keyonly_scp_bootstrap_to() {
+  local local_path="$1" remote_path="$2"
+  keyonly_resolve_ssh_commands || return $?
+  keyonly_build_bootstrap_args || return $?
+  keyonly_target
+  local args=(
+    -P "${KEYONLY_CONFIG[KEYONLY_PORT]}" -i "${KEYONLY_CONFIG[KEYONLY_PRIVATE_KEY_PATH]}"
+    -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
+    -o "UserKnownHostsFile=$KEYONLY_KNOWN_HOSTS"
+    -o "ConnectTimeout=${KEYONLY_CONFIG[KEYONLY_CONNECT_TIMEOUT_SECONDS]}"
+    -o BatchMode=no -o PreferredAuthentications=publickey,password,keyboard-interactive
+  )
+  "$KEYONLY_SCP_EXE" "${args[@]}" "$local_path" "$KEYONLY_TARGET:$remote_path" || return 40
+}
+
+keyonly_password_auth_rejected() {
+  keyonly_resolve_ssh_commands || return $?
+  [[ -n "${KEYONLY_KNOWN_HOSTS:-}" && -f "$KEYONLY_KNOWN_HOSTS" ]] || return 30
+  keyonly_target
+  local output status shell_errexit=0
+  [[ $- == *e* ]] && shell_errexit=1
+  set +e
+  output="$("$KEYONLY_SSH_EXE" -v -p "${KEYONLY_CONFIG[KEYONLY_PORT]}" \
+    -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KEYONLY_KNOWN_HOSTS" \
+    -o "ConnectTimeout=${KEYONLY_CONFIG[KEYONLY_CONNECT_TIMEOUT_SECONDS]}" \
+    -o BatchMode=yes -o PubkeyAuthentication=no -o IdentityAgent=none \
+    -o PreferredAuthentications=password,keyboard-interactive "$KEYONLY_TARGET" true 2>&1)"
+  status=$?
+  (( shell_errexit == 1 )) && set -e
+  (( status != 0 )) || return 81
+  grep -Eq 'Authentications that can continue: publickey([[:space:]]|$)|Permission denied \(publickey\)' <<< "$output" || return 81
 }
 
 keyonly_scp_to() {

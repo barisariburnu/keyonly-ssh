@@ -63,7 +63,7 @@ function Test-KeyOnlyConfig {
         throw (New-KeyOnlyConfigError 'KEYONLY_CONNECT_TIMEOUT_SECONDS must be between 1 and 120')
     }
     if ([string]$Config.KEYONLY_USER -cnotmatch '^[a-z_][a-z0-9_-]{0,31}$') { throw (New-KeyOnlyConfigError 'Invalid KEYONLY_USER') }
-    if ([string]$Config.KEYONLY_HOST -cmatch '\s') { throw (New-KeyOnlyConfigError 'Invalid KEYONLY_HOST') }
+    if ([string]$Config.KEYONLY_HOST -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._:-]*$') { throw (New-KeyOnlyConfigError 'Invalid KEYONLY_HOST') }
     if ([string]$Config.KEYONLY_HOST_KEY_FINGERPRINT -cnotmatch '^SHA256:[A-Za-z0-9+/]{43}=?$') { throw (New-KeyOnlyConfigError 'Invalid host fingerprint') }
     if ([string]$Config.KEYONLY_TARGET_OS -notin @('auto','ubuntu','rocky')) { throw (New-KeyOnlyConfigError 'Invalid target OS') }
     if ([string]$Config.KEYONLY_SERVICE_NAME -notin @('auto','ssh','sshd')) { throw (New-KeyOnlyConfigError 'Invalid service name') }

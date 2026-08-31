@@ -58,7 +58,7 @@ validate_keyonly_config() {
   [[ "${KEYONLY_CONFIG[KEYONLY_CONNECT_TIMEOUT_SECONDS]}" =~ ^[0-9]+$ ]] || return 1
   (( KEYONLY_CONFIG[KEYONLY_CONNECT_TIMEOUT_SECONDS] >= 1 && KEYONLY_CONFIG[KEYONLY_CONNECT_TIMEOUT_SECONDS] <= 120 )) || return 1
   [[ "${KEYONLY_CONFIG[KEYONLY_USER]}" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || return 1
-  [[ "${KEYONLY_CONFIG[KEYONLY_HOST]}" != *[[:space:]]* ]] || return 1
+  [[ "${KEYONLY_CONFIG[KEYONLY_HOST]}" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ ]] || return 1
   [[ "${KEYONLY_CONFIG[KEYONLY_HOST_KEY_FINGERPRINT]}" =~ ^SHA256:[A-Za-z0-9+/]{43}=?$ ]] || return 1
   [[ " auto ubuntu rocky " == *" ${KEYONLY_CONFIG[KEYONLY_TARGET_OS]} "* ]] || return 1
   [[ " auto ssh sshd " == *" ${KEYONLY_CONFIG[KEYONLY_SERVICE_NAME]} "* ]] || return 1

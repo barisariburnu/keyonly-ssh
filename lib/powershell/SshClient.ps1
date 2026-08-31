@@ -69,11 +69,16 @@ function New-KeyOnlyKnownHosts {
         throw (New-KeyOnlyTransportException 30 'Host key fingerprint could not be calculated.')
     }
     $matches = [regex]::Matches(($fingerprintOutput -join "`n"), '(?<!\S)(SHA256:[A-Za-z0-9+/]{43}=?)(?=\s|$)')
-    if ($matches.Count -ne 1) {
+    if ($matches.Count -lt 1) {
         Remove-Item -LiteralPath $runtimeDir -Recurse -Force -ErrorAction SilentlyContinue
         throw (New-KeyOnlyTransportException 30 'Host key fingerprint output was invalid.')
     }
-    $actual = $matches[0].Groups[1].Value
+    $fingerprints = @($matches | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+    if ($fingerprints.Count -ne 1) {
+        Remove-Item -LiteralPath $runtimeDir -Recurse -Force -ErrorAction SilentlyContinue
+        throw (New-KeyOnlyTransportException 30 'Host key scan returned conflicting fingerprints.')
+    }
+    $actual = $fingerprints[0]
     if (-not [string]::Equals($actual, [string]$Config.KEYONLY_HOST_KEY_FINGERPRINT, [System.StringComparison]::Ordinal)) {
         Remove-Item -LiteralPath $runtimeDir -Recurse -Force -ErrorAction SilentlyContinue
         throw (New-KeyOnlyTransportException 30 'Host key fingerprint mismatch.')
@@ -84,7 +89,7 @@ function New-KeyOnlyKnownHosts {
 }
 
 function Get-KeyOnlyCommonSshArguments {
-    param([hashtable]$Config, [string]$KnownHosts, [switch]$DisablePublicKey)
+    param([hashtable]$Config, [string]$KnownHosts, [switch]$DisablePublicKey, [switch]$AllowPassword)
     if (-not (Test-Path -LiteralPath $KnownHosts -PathType Leaf)) {
         throw (New-KeyOnlyTransportException 30 'Verified known_hosts file does not exist.')
     }
@@ -94,13 +99,14 @@ function Get-KeyOnlyCommonSshArguments {
         '-o', 'IdentitiesOnly=yes',
         '-o', 'StrictHostKeyChecking=yes',
         '-o', "UserKnownHostsFile=$KnownHosts",
-        '-o', "ConnectTimeout=$($Config.KEYONLY_CONNECT_TIMEOUT_SECONDS)",
-        '-o', 'BatchMode=yes'
+        '-o', "ConnectTimeout=$($Config.KEYONLY_CONNECT_TIMEOUT_SECONDS)"
     )
     if ($DisablePublicKey) {
-        $arguments += @('-o', 'PubkeyAuthentication=no', '-o', 'IdentityAgent=none', '-o', 'PreferredAuthentications=password,keyboard-interactive')
+        $arguments += @('-o', 'BatchMode=yes', '-o', 'PubkeyAuthentication=no', '-o', 'IdentityAgent=none', '-o', 'PreferredAuthentications=password,keyboard-interactive')
+    } elseif ($AllowPassword) {
+        $arguments += @('-o', 'BatchMode=no', '-o', 'PreferredAuthentications=publickey,password,keyboard-interactive')
     } else {
-        $arguments += @('-o', 'PreferredAuthentications=publickey', '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no')
+        $arguments += @('-o', 'BatchMode=yes', '-o', 'PreferredAuthentications=publickey', '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no')
     }
     return ,$arguments
 }
@@ -112,14 +118,20 @@ function Invoke-KeyOnlySsh {
         [Parameter(Mandatory)][string]$KnownHosts,
         [Parameter(Mandatory)][string]$Command,
         [switch]$AllocateTty,
-        [switch]$DisablePublicKey
+        [switch]$DisablePublicKey,
+        [switch]$AllowPassword,
+        [switch]$PreserveExitCode
     )
     $commands = Resolve-KeyOnlySshCommands
-    [object[]]$arguments = @(Get-KeyOnlyCommonSshArguments -Config $Config -KnownHosts $KnownHosts -DisablePublicKey:$DisablePublicKey)
+    [object[]]$arguments = @(Get-KeyOnlyCommonSshArguments -Config $Config -KnownHosts $KnownHosts -DisablePublicKey:$DisablePublicKey -AllowPassword:$AllowPassword)
     if ($AllocateTty) { $arguments = @('-tt') + $arguments }
     $arguments += @((Get-KeyOnlyTarget -Config $Config), $Command)
     $output = @(& $commands['ssh'] @arguments 2>&1)
-    if ($LASTEXITCODE -ne 0) { throw (New-KeyOnlyTransportException 40 'SSH command failed.') }
+    if ($LASTEXITCODE -ne 0) {
+        $status = $LASTEXITCODE
+        $mapped = if ($PreserveExitCode -and $status -in @(20,30,40,50,60,70,80,81,90)) { $status } elseif ($AllocateTty -and $status -eq 1) { 50 } else { 40 }
+        throw (New-KeyOnlyTransportException $mapped 'SSH command failed.')
+    }
     return $output
 }
 
@@ -129,7 +141,8 @@ function Copy-KeyOnlyToRemote {
         [Parameter(Mandatory)][hashtable]$Config,
         [Parameter(Mandatory)][string]$KnownHosts,
         [Parameter(Mandatory)][string]$LocalPath,
-        [Parameter(Mandatory)][string]$RemotePath
+        [Parameter(Mandatory)][string]$RemotePath,
+        [switch]$AllowPassword
     )
     $commands = Resolve-KeyOnlySshCommands
     [object[]]$arguments = @(
@@ -139,14 +152,27 @@ function Copy-KeyOnlyToRemote {
         '-o', 'StrictHostKeyChecking=yes',
         '-o', "UserKnownHostsFile=$KnownHosts",
         '-o', "ConnectTimeout=$($Config.KEYONLY_CONNECT_TIMEOUT_SECONDS)",
-        '-o', 'BatchMode=yes',
-        '-o', 'PreferredAuthentications=publickey',
-        '-o', 'PasswordAuthentication=no',
-        '-o', 'KbdInteractiveAuthentication=no',
-        $LocalPath,
-        "$(Get-KeyOnlyTarget -Config $Config):$RemotePath"
+        '-o', $(if ($AllowPassword) { 'BatchMode=no' } else { 'BatchMode=yes' }),
+        '-o', $(if ($AllowPassword) { 'PreferredAuthentications=publickey,password,keyboard-interactive' } else { 'PreferredAuthentications=publickey' })
     )
+    if (-not $AllowPassword) { $arguments += @('-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no') }
+    $arguments += @($LocalPath, "$(Get-KeyOnlyTarget -Config $Config):$RemotePath")
     $output = @(& $commands['scp'] @arguments 2>&1)
     if ($LASTEXITCODE -ne 0) { throw (New-KeyOnlyTransportException 40 'SCP upload failed.') }
     return $output
+}
+
+function Test-KeyOnlyPasswordRejected {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Config, [Parameter(Mandatory)][string]$KnownHosts)
+    $commands = Resolve-KeyOnlySshCommands
+    [object[]]$arguments = @(Get-KeyOnlyCommonSshArguments -Config $Config -KnownHosts $KnownHosts -DisablePublicKey)
+    $arguments = @('-v') + $arguments + @((Get-KeyOnlyTarget -Config $Config), 'true')
+    $output = @(& $commands['ssh'] @arguments 2>&1)
+    $status = $LASTEXITCODE
+    $text = $output -join "`n"
+    if ($status -eq 0 -or ($text -notmatch 'Authentications that can continue: publickey(?:\s|$)|Permission denied \(publickey\)')) {
+        throw (New-KeyOnlyTransportException 81 'Password-only authentication was not conclusively rejected.')
+    }
+    return $true
 }
