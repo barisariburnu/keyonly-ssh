@@ -1,0 +1,5 @@
+FROM rockylinux:9
+RUN dnf install -y openssh-server openssh-clients findutils && dnf clean all
+RUN mkdir -p /run/sshd /etc/ssh/sshd_config.d && ssh-keygen -A
+COPY . /src
+ENTRYPOINT ["bash","/src/tests/integration/run-target.sh","rocky"]

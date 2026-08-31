@@ -1,0 +1,5 @@
+FROM ubuntu:24.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server bash coreutils findutils && rm -rf /var/lib/apt/lists/*
+RUN mkdir -p /run/sshd /etc/ssh/sshd_config.d && ssh-keygen -A
+COPY . /src
+ENTRYPOINT ["bash","/src/tests/integration/run-target.sh","ubuntu"]

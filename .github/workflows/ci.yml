@@ -1,0 +1,24 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: ./tests/run-all.ps1 -SkipContainers
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y shellcheck powershell
+      - run: shellcheck bin/*.sh lib/bash/*.sh lib/remote/*.sh tests/**/*.sh
+      - run: ./tests/run-all.sh --skip-containers
+  containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: ./tests/integration/run-container-tests.ps1 -Cleanup
