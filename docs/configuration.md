@@ -20,6 +20,53 @@ Copy `.env.example` to `.env`. The parser reads literal `KEY=VALUE` records; it 
 | `KEYONLY_REPORT_DIR` | `.keyonly-ssh/reports` | Local sanitized report/runtime directory. |
 | `KEYONLY_CONNECT_TIMEOUT_SECONDS` | `10` | Integer 1–120. |
 
+## Obtaining and verifying the server host fingerprint
+
+This value is the fingerprint of the target SSH server's ED25519 host key, not the user's `id_ed25519.pub` key. The most trustworthy method is to run the following command through the server's physical console, hypervisor console, or cloud provider management console:
+
+```bash
+sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256
+```
+
+Example output:
+
+```text
+256 SHA256:IkQdFaywP29Ky/qMCXR2RnUGC6HzGOF0CzogHC/wAlA root@server (ED25519)
+```
+
+Copy only the section beginning with `SHA256:` into `.env`:
+
+```dotenv
+KEYONLY_HOST_KEY_FINGERPRINT=SHA256:IkQdFaywP29Ky/qMCXR2RnUGC6HzGOF0CzogHC/wAlA
+```
+
+If the server identity has already been established through a trusted method, you may run the same command through an existing SSH session:
+
+```powershell
+$keyPath = Join-Path $env:USERPROFILE '.ssh\id_ed25519'
+ssh -tt -i $keyPath USER@HOST `
+  "sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256"
+```
+
+```bash
+ssh -tt -i ~/.ssh/id_ed25519 USER@HOST \
+  'sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256'
+```
+
+`-tt` allocates a pseudo-terminal so that remote `sudo` can read its password directly from the terminal. Enter the private-key passphrase first when requested, followed separately by the sudo password; no characters being displayed while typing is normal.
+
+Also display the key observed by the client over the network:
+
+```powershell
+ssh-keyscan -p 22 -t ed25519 HOST 2>$null | ssh-keygen -lf - -E sha256
+```
+
+```bash
+ssh-keyscan -p 22 -t ed25519 HOST 2>/dev/null | ssh-keygen -lf - -E sha256
+```
+
+The console value and the client-observed value must match exactly. `ssh-keyscan` only displays the key presented over the network; by itself it does not prove server identity or detect a man-in-the-middle attack. `ssh-keygen -lf ~/.ssh/id_ed25519.pub` prints the user's key fingerprint and must not be used for this field.
+
 Relative key paths resolve from the `.env` directory. Quote paths containing spaces with single or double quotes; quotes are removed literally. Use forward slashes in portable Windows examples. `.env` and `.env.*` are ignored by Git, except `.env.example`.
 
 The host fingerprint must come from an independent trusted channel. A value collected over the same untrusted connection does not establish identity. Encrypted private keys are supported; let `ssh-agent` or the native OpenSSH prompt handle the passphrase.
