@@ -13,6 +13,7 @@ try {
     Set-Content -LiteralPath (Join-Path $fakeBin 'ssh-keyscan.cmd') -Encoding Ascii -Value @'
 @echo off
 echo ssh-keyscan %*>>"%KEYONLY_FAKE_LOG%"
+echo # example.test:2222 SSH-2.0-OpenSSH_TEST 1>&2
 echo [example.test]:2222 ssh-ed25519 AAAATESTKEY
 exit /b 0
 '@

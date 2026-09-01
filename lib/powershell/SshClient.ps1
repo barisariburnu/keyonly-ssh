@@ -56,8 +56,18 @@ function New-KeyOnlyKnownHosts {
     $knownHosts = Join-Path $runtimeDir 'known_hosts'
 
     $scanArgs = @('-p', [string]$Config.KEYONLY_PORT, '-T', [string]$Config.KEYONLY_CONNECT_TIMEOUT_SECONDS, '-t', 'ed25519', [string]$Config.KEYONLY_HOST)
-    $scanOutput = @(& $commands['ssh-keyscan'] @scanArgs 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $scanOutput.Count -eq 0) {
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+        # Windows PowerShell 5.1 promotes native stderr to a terminating
+        # NativeCommandError when ErrorActionPreference is Stop. ssh-keyscan
+        # writes its informational SSH banner to stderr even when it succeeds.
+        $ErrorActionPreference = 'Continue'
+        $scanOutput = @(& $commands['ssh-keyscan'] @scanArgs 2>$null)
+        $scanExitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+    if ($scanExitCode -ne 0 -or $scanOutput.Count -eq 0) {
         Remove-Item -LiteralPath $runtimeDir -Recurse -Force -ErrorAction SilentlyContinue
         throw (New-KeyOnlyTransportException 30 'Host key could not be collected.')
     }
