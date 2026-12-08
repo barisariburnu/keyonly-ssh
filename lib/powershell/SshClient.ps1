@@ -95,20 +95,34 @@ function New-KeyOnlyKnownHosts {
     }
 
     Move-Item -LiteralPath $scanPath -Destination $knownHosts -Force
+    $configPath = $knownHosts + '.conf'
+    $knownHostsOption = $knownHosts
+    if ($env:OS -eq 'Windows_NT') { $knownHostsOption = $knownHostsOption.Replace('\', '/') }
+    if ($knownHostsOption -match '[\r\n]|\$\{') {
+        throw (New-KeyOnlyTransportException 20 'Runtime path cannot be represented in SSH configuration.')
+    }
+    $knownHostsOption = $knownHostsOption.Replace('\', '\\').Replace('"', '\"').Replace('%', '%%')
+    [System.IO.File]::WriteAllText($configPath, ('UserKnownHostsFile "{0}"' -f $knownHostsOption) + "`n", [System.Text.UTF8Encoding]::new($false))
     return $knownHosts
 }
 
 function Get-KeyOnlyCommonSshArguments {
-    param([hashtable]$Config, [string]$KnownHosts, [switch]$DisablePublicKey, [switch]$AllowPassword)
-    if (-not (Test-Path -LiteralPath $KnownHosts -PathType Leaf)) {
+    param([hashtable]$Config, [string]$KnownHosts, [switch]$DisablePublicKey, [switch]$AllowPassword, [switch]$Scp)
+    if (-not (Test-Path -LiteralPath $KnownHosts -PathType Leaf) -or -not (Test-Path -LiteralPath ($KnownHosts + '.conf') -PathType Leaf)) {
         throw (New-KeyOnlyTransportException 30 'Verified known_hosts file does not exist.')
     }
+    $portFlag = if ($Scp) { '-P' } else { '-p' }
     $arguments = @(
-        '-p', [string]$Config.KEYONLY_PORT,
+        '-F', ($KnownHosts + '.conf'),
+        $portFlag, [string]$Config.KEYONLY_PORT,
         '-i', [string]$Config.KEYONLY_PRIVATE_KEY_PATH,
         '-o', 'IdentitiesOnly=yes',
         '-o', 'StrictHostKeyChecking=yes',
-        '-o', "UserKnownHostsFile=$KnownHosts",
+        '-o', 'GlobalKnownHostsFile=none',
+        '-o', 'ControlPath=none',
+        '-o', 'HostKeyAlgorithms=ssh-ed25519',
+        '-o', 'VerifyHostKeyDNS=no',
+        '-o', 'UpdateHostKeys=no',
         '-o', "ConnectTimeout=$($Config.KEYONLY_CONNECT_TIMEOUT_SECONDS)"
     )
     if ($DisablePublicKey) {
@@ -155,17 +169,7 @@ function Copy-KeyOnlyToRemote {
         [switch]$AllowPassword
     )
     $commands = Resolve-KeyOnlySshCommands
-    [object[]]$arguments = @(
-        '-P', [string]$Config.KEYONLY_PORT,
-        '-i', [string]$Config.KEYONLY_PRIVATE_KEY_PATH,
-        '-o', 'IdentitiesOnly=yes',
-        '-o', 'StrictHostKeyChecking=yes',
-        '-o', "UserKnownHostsFile=$KnownHosts",
-        '-o', "ConnectTimeout=$($Config.KEYONLY_CONNECT_TIMEOUT_SECONDS)",
-        '-o', $(if ($AllowPassword) { 'BatchMode=no' } else { 'BatchMode=yes' }),
-        '-o', $(if ($AllowPassword) { 'PreferredAuthentications=publickey,password,keyboard-interactive' } else { 'PreferredAuthentications=publickey' })
-    )
-    if (-not $AllowPassword) { $arguments += @('-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no') }
+    [object[]]$arguments = @(Get-KeyOnlyCommonSshArguments -Config $Config -KnownHosts $KnownHosts -AllowPassword:$AllowPassword -Scp)
     $arguments += @($LocalPath, "$(Get-KeyOnlyTarget -Config $Config):$RemotePath")
     $output = @(& $commands['scp'] @arguments 2>&1)
     if ($LASTEXITCODE -ne 0) { throw (New-KeyOnlyTransportException 40 'SCP upload failed.') }
@@ -177,11 +181,12 @@ function Test-KeyOnlyPasswordRejected {
     param([Parameter(Mandatory)][hashtable]$Config, [Parameter(Mandatory)][string]$KnownHosts)
     $commands = Resolve-KeyOnlySshCommands
     [object[]]$arguments = @(Get-KeyOnlyCommonSshArguments -Config $Config -KnownHosts $KnownHosts -DisablePublicKey)
-    $arguments = @('-v') + $arguments + @((Get-KeyOnlyTarget -Config $Config), 'true')
+    $arguments += @((Get-KeyOnlyTarget -Config $Config), 'true')
+    $ErrorActionPreference = 'Continue'
+    $PSNativeCommandUseErrorActionPreference = $false
     $output = @(& $commands['ssh'] @arguments 2>&1)
     $status = $LASTEXITCODE
-    $text = $output -join "`n"
-    if ($status -eq 0 -or ($text -notmatch 'Authentications that can continue: publickey(?:\s|$)|Permission denied \(publickey\)')) {
+    if ($status -ne 255 -or ([string]($output | Select-Object -Last 1) -cnotmatch ': Permission denied \(publickey\)\.\r?$')) {
         throw (New-KeyOnlyTransportException 81 'Password-only authentication was not conclusively rejected.')
     }
     return $true

@@ -35,6 +35,7 @@ keyonly_prepare_runtime_dir() {
   chmod 700 -- "$report_dir" || return 20
   if [[ -z "${KEYONLY_RUNTIME_DIR:-}" ]]; then
     KEYONLY_RUNTIME_DIR="$(mktemp -d "$report_dir/.runtime.XXXXXX")" || return 20
+    KEYONLY_RUNTIME_DIR="$(cd "$KEYONLY_RUNTIME_DIR" && pwd -P)" || return 20
     chmod 700 -- "$KEYONLY_RUNTIME_DIR" || return 20
   fi
 }
@@ -94,18 +95,41 @@ keyonly_prepare_known_hosts() {
 
   mv -f -- "$scan_file" "$final_file" || return 20
   chmod 600 -- "$final_file" || return 20
+  local config_path="$final_file.conf" escaped_path="$final_file"
+  case "$escaped_path" in
+    *$'\r'*|*$'\n'*|*"\${"*) return 20 ;;
+  esac
+  escaped_path="${escaped_path//\\/\\\\}"
+  escaped_path="${escaped_path//\"/\\\"}"
+  escaped_path="${escaped_path//%/%%}"
+  printf 'UserKnownHostsFile "%s"\n' "$escaped_path" > "$config_path" || return 20
+  chmod 600 -- "$config_path" || return 20
   KEYONLY_KNOWN_HOSTS="$final_file"
 }
 
+keyonly_build_transport_args() {
+  local port_option="$1"
+  [[ -n "${KEYONLY_KNOWN_HOSTS:-}" && -f "$KEYONLY_KNOWN_HOSTS" && -f "$KEYONLY_KNOWN_HOSTS.conf" ]] || return 30
+  KEYONLY_TRANSPORT_ARGS=(
+    -F "$KEYONLY_KNOWN_HOSTS.conf"
+    "$port_option" "${KEYONLY_CONFIG[KEYONLY_PORT]}"
+    -o StrictHostKeyChecking=yes
+    -o GlobalKnownHostsFile=none
+    -o ControlPath=none
+    -o HostKeyAlgorithms=ssh-ed25519
+    -o VerifyHostKeyDNS=no
+    -o UpdateHostKeys=no
+    -o "ConnectTimeout=${KEYONLY_CONFIG[KEYONLY_CONNECT_TIMEOUT_SECONDS]}"
+  )
+}
+
 keyonly_build_ssh_args() {
-  [[ -n "${KEYONLY_KNOWN_HOSTS:-}" && -f "$KEYONLY_KNOWN_HOSTS" ]] || return 30
+  local port_option="${1:--p}"
+  keyonly_build_transport_args "$port_option" || return $?
   KEYONLY_SSH_ARGS=(
-    -p "${KEYONLY_CONFIG[KEYONLY_PORT]}"
+    "${KEYONLY_TRANSPORT_ARGS[@]}"
     -i "${KEYONLY_CONFIG[KEYONLY_PRIVATE_KEY_PATH]}"
     -o IdentitiesOnly=yes
-    -o StrictHostKeyChecking=yes
-    -o "UserKnownHostsFile=$KEYONLY_KNOWN_HOSTS"
-    -o "ConnectTimeout=${KEYONLY_CONFIG[KEYONLY_CONNECT_TIMEOUT_SECONDS]}"
     -o BatchMode=yes
     -o PreferredAuthentications=publickey
     -o PasswordAuthentication=no
@@ -135,12 +159,11 @@ keyonly_ssh_tty() {
 }
 
 keyonly_build_bootstrap_args() {
-  [[ -n "${KEYONLY_KNOWN_HOSTS:-}" && -f "$KEYONLY_KNOWN_HOSTS" ]] || return 30
+  local port_option="${1:--p}"
+  keyonly_build_transport_args "$port_option" || return $?
   KEYONLY_BOOTSTRAP_ARGS=(
-    -p "${KEYONLY_CONFIG[KEYONLY_PORT]}" -i "${KEYONLY_CONFIG[KEYONLY_PRIVATE_KEY_PATH]}"
-    -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
-    -o "UserKnownHostsFile=$KEYONLY_KNOWN_HOSTS"
-    -o "ConnectTimeout=${KEYONLY_CONFIG[KEYONLY_CONNECT_TIMEOUT_SECONDS]}"
+    "${KEYONLY_TRANSPORT_ARGS[@]}"
+    -i "${KEYONLY_CONFIG[KEYONLY_PRIVATE_KEY_PATH]}" -o IdentitiesOnly=yes
     -o BatchMode=no -o 'PreferredAuthentications=publickey,password,keyboard-interactive'
   )
 }
@@ -155,54 +178,30 @@ keyonly_ssh_bootstrap() {
 keyonly_scp_bootstrap_to() {
   local local_path="$1" remote_path="$2"
   keyonly_resolve_ssh_commands || return $?
-  keyonly_build_bootstrap_args || return $?
+  keyonly_build_bootstrap_args -P || return $?
   keyonly_target
-  local args=(
-    -P "${KEYONLY_CONFIG[KEYONLY_PORT]}" -i "${KEYONLY_CONFIG[KEYONLY_PRIVATE_KEY_PATH]}"
-    -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
-    -o "UserKnownHostsFile=$KEYONLY_KNOWN_HOSTS"
-    -o "ConnectTimeout=${KEYONLY_CONFIG[KEYONLY_CONNECT_TIMEOUT_SECONDS]}"
-    -o BatchMode=no -o 'PreferredAuthentications=publickey,password,keyboard-interactive'
-  )
-  "$KEYONLY_SCP_EXE" "${args[@]}" "$local_path" "$KEYONLY_TARGET:$remote_path" || return 40
+  "$KEYONLY_SCP_EXE" "${KEYONLY_BOOTSTRAP_ARGS[@]}" "$local_path" "$KEYONLY_TARGET:$remote_path" || return 40
 }
 
 keyonly_password_auth_rejected() {
   keyonly_resolve_ssh_commands || return $?
-  [[ -n "${KEYONLY_KNOWN_HOSTS:-}" && -f "$KEYONLY_KNOWN_HOSTS" ]] || return 30
+  keyonly_build_transport_args -p || return $?
   keyonly_target
-  local output status shell_errexit=0
-  [[ $- == *e* ]] && shell_errexit=1
-  set +e
-  output="$("$KEYONLY_SSH_EXE" -v -p "${KEYONLY_CONFIG[KEYONLY_PORT]}" \
-    -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KEYONLY_KNOWN_HOSTS" \
-    -o "ConnectTimeout=${KEYONLY_CONFIG[KEYONLY_CONNECT_TIMEOUT_SECONDS]}" \
+  local output status=0
+  output="$(LC_ALL=C "$KEYONLY_SSH_EXE" "${KEYONLY_TRANSPORT_ARGS[@]}" \
     -o BatchMode=yes -o PubkeyAuthentication=no -o IdentityAgent=none \
-    -o PreferredAuthentications=password,keyboard-interactive "$KEYONLY_TARGET" true 2>&1)"
-  status=$?
-  (( shell_errexit == 1 )) && set -e
-  (( status != 0 )) || return 81
-  grep -Eq 'Authentications that can continue: publickey([[:space:]]|$)|Permission denied \(publickey\)' <<< "$output" || return 81
+    -o PreferredAuthentications=password,keyboard-interactive "$KEYONLY_TARGET" true 2>&1)" || status=$?
+  (( status == 255 )) || return 81
+  output="${output%$'\r'}"
+  [[ "${output##*$'\n'}" == *': Permission denied (publickey).' ]] || return 81
 }
 
 keyonly_scp_to() {
   local local_path="$1" remote_path="$2"
   keyonly_resolve_ssh_commands || return $?
-  [[ -n "${KEYONLY_KNOWN_HOSTS:-}" && -f "$KEYONLY_KNOWN_HOSTS" ]] || return 30
+  keyonly_build_ssh_args -P || return $?
   keyonly_target
-  local args=(
-    -P "${KEYONLY_CONFIG[KEYONLY_PORT]}"
-    -i "${KEYONLY_CONFIG[KEYONLY_PRIVATE_KEY_PATH]}"
-    -o IdentitiesOnly=yes
-    -o StrictHostKeyChecking=yes
-    -o "UserKnownHostsFile=$KEYONLY_KNOWN_HOSTS"
-    -o "ConnectTimeout=${KEYONLY_CONFIG[KEYONLY_CONNECT_TIMEOUT_SECONDS]}"
-    -o BatchMode=yes
-    -o PreferredAuthentications=publickey
-    -o PasswordAuthentication=no
-    -o KbdInteractiveAuthentication=no
-  )
-  "$KEYONLY_SCP_EXE" "${args[@]}" "$local_path" "$KEYONLY_TARGET:$remote_path" || {
+  "$KEYONLY_SCP_EXE" "${KEYONLY_SSH_ARGS[@]}" "$local_path" "$KEYONLY_TARGET:$remote_path" || {
     keyonly_transport_error 40 'SCP upload failed'
     return 40
   }

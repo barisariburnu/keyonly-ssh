@@ -18,7 +18,9 @@ Yetkili bir sunucu oturumunu açık tutun. Host parmak izini bağımsız doğrul
 ./bin/keyonly-ssh.sh verify --env-file .env --json
 ```
 
-`apply` yalnız değişiklik aşamasıdır; yine de yeni anahtar preflight ve audit ister. `verify`, yeni anahtar-only süreç açar, sunucu kontrollerini çalıştırır, ardından açık anahtarı devre dışı bırakan istemciyle yalnız `publickey` sunulduğunu kanıtlar. Raporlar `KEYONLY_REPORT_DIR` altına yazılır; JSON aynı temizlenmiş özeti taşır.
+`apply` ve `harden`, yeni bir anahtar oturumu açılınca ve sunucunun yalnızca `publickey` sunduğu doğrulanınca değişikliği kalıcı yapar. Test başarısız olursa geri alma başlatılır. İstemci erişimi kesilirse sunucudaki zamanlayıcı beş dakika sonra geri almayı dener. `verify` aynı bağlantı testlerini çalıştırır ve ayarı değiştirmeden sunucu ilkesini denetler. Raporlar `KEYONLY_REPORT_DIR` altına yazılır. JSON aynı temizlenmiş özeti taşır.
+
+Geçici politika `/run` altında tutulur. Onaydan önce sunucu yeniden başlatılırsa önceki politika kullanılır. Etkin `Match` blokları veya özel SSH dinleyici başlangıç seçenekleri olan hedefler elle incelenmelidir. SSH ve SCP sabitlenmiş sunucu anahtarını kullanır ve takma adlar ile bağlantı paylaşımı dahil yerel OpenSSH profilini atlar. Doğrudan erişilebilen bir sunucu adı veya IP adresi kullanın.
 
 ## Yedek temizleme ve otomasyon
 

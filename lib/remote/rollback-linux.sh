@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 PATH='/usr/sbin:/usr/bin:/sbin:/bin'
+if ! declare -F keyonly_transaction_lock >/dev/null; then
+  # shellcheck source=lib/remote/transaction-linux.sh
+  source "${BASH_SOURCE[0]%/*}/transaction-linux.sh"
+fi
 umask 077
 
 fail() { printf 'KeyOnly SSH rollback: %s\n' "$2" >&2; exit "$1"; }
@@ -46,6 +50,13 @@ else
   backup_root="$backup_root_arg"
 fi
 [[ -x "$sshd_exec" && -x "$systemctl_exec" ]] || fail 20 'required command is not executable'
+runtime="$fs_root/run/keyonly-ssh"
+keyonly_transaction_lock "$runtime" || fail 70 'could not lock the SSH policy'
+pending_id=''
+if [[ -d "$runtime/pending" ]]; then
+  [[ "$(< "$runtime/pending/backup-id")" == "$backup_id" ]] || fail 70 'a different SSH policy transaction is pending'
+  pending_id="$(< "$runtime/pending/id")"
+fi
 root_real="$(realpath -e "$backup_root")" || fail 90 'backup root does not exist'
 backup_dir="$backup_root/$backup_id"
 backup_real="$(realpath -e "$backup_dir")" || fail 90 'backup does not exist'
@@ -89,7 +100,7 @@ for relative in "${!entries[@]}"; do
       [[ -d "${destination%/*}" && ! -L "${destination%/*}" ]] || fail 90 'restore destination is unsafe'
       temporary="${destination%/*}/.${destination##*/}.keyonly-restore.$$"
       cp -p -- "$backup_dir/files/$relative" "$temporary" || fail 90 'backup restore copy failed'
-      mv -f -- "$temporary" "$destination" || fail 90 'backup restore move failed'
+      mv -fT -- "$temporary" "$destination" || fail 90 'backup restore move failed'
       ;;
     ABSENT) rm -f -- "$destination" ;;
   esac
@@ -98,4 +109,8 @@ done
 "$systemctl_exec" reload "$service" >/dev/null 2>&1 || fail 70 'SSH service reload failed'
 active="$($systemctl_exec is-active "$service" 2>/dev/null)" || fail 70 'SSH service is not active'
 [[ "$active" == active ]] || fail 70 'SSH service is not active'
+if [[ -n "$pending_id" ]]; then
+  keyonly_finish_locked "$runtime" "$fs_root/etc/ssh/sshd_config.d/00-keyonly-ssh.conf" "$systemctl_exec" "$pending_id" abort ||
+    fail 70 'could not clear the recovered SSH transaction'
+fi
 printf 'ROLLBACK_STATUS=success\nBACKUP_ID=%s\nSSHD_SYNTAX=ok\nSERVICE_ACTIVE=active\n' "$backup_id"

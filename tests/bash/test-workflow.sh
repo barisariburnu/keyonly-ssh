@@ -20,4 +20,41 @@ fi
 for function_name in keyonly_cmd_audit keyonly_cmd_install_key keyonly_cmd_apply keyonly_cmd_verify keyonly_cmd_harden keyonly_cmd_rollback keyonly_cmd_cleanup_backups; do
   declare -F "$function_name" >/dev/null
 done
+
+KEYONLY_ROOT="$ROOT"
+keyonly_remote_command audit-linux.sh 1 --target-user operator
+[[ "$KEYONLY_REMOTE_COMMAND" == "/usr/bin/sudo /usr/bin/env -i "* && "$KEYONLY_REMOTE_COMMAND" != *"\$HOME"* ]]
+
+KEYONLY_CONFIG[KEYONLY_BACKUP_ROOT]='/root/keyonly-test-backups'
+phase_log="$TMP/phases"
+allow_password_probe=0
+keyonly_prepare_workflow() { :; }
+keyonly_audit_values() { KEYONLY_SERVICE=sshd.service; KEYONLY_SSHD_BIN=/sbin/sshd; }
+keyonly_remote_token() { printf '0123456789ab\n'; }
+keyonly_ssh() { printf 'key\n' >> "$phase_log"; }
+keyonly_password_auth_rejected() {
+  printf 'probe\n' >> "$phase_log"
+  [[ "$allow_password_probe" == 1 ]]
+}
+keyonly_run_remote_script() {
+  if [[ "$1" == apply-linux.sh && "${*: -2}" == '--transaction-id 0123456789ab' ]]; then
+    printf 'stage\n' >> "$phase_log"
+    printf 'BACKUP_ID=20261208-150000-a1b2c3\n'
+  elif [[ "$1" == finish-linux.sh && "$4" == 0123456789ab ]]; then
+    printf '%s\n' "$3" >> "$phase_log"
+  else
+    return 20
+  fi
+}
+if keyonly_cmd_apply >/dev/null; then
+  echo 'apply accepted a failing password probe' >&2
+  exit 1
+else
+  [[ "$?" == 81 ]]
+fi
+[[ "$(cat "$phase_log")" == $'key\nstage\nkey\nprobe\nabort' ]]
+: > "$phase_log"
+allow_password_probe=1
+keyonly_cmd_apply >/dev/null
+[[ "$(cat "$phase_log")" == $'key\nstage\nkey\nprobe\ncommit' ]]
 echo BASH_WORKFLOW_TESTS_OK

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 PATH='/usr/sbin:/usr/bin:/sbin:/bin'
+if ! declare -F keyonly_check_unconditional_policy >/dev/null; then
+  # shellcheck source=lib/remote/policy-linux.sh
+  source "${BASH_SOURCE[0]%/*}/policy-linux.sh"
+fi
 
 fail() { printf 'KeyOnly SSH verification: %s\n' "$2" >&2; exit "$1"; }
 
@@ -33,6 +37,7 @@ fi
 [[ -x "$sshd_exec" && -x "$systemctl_exec" ]] || fail 20 'required target command is not executable'
 
 "$sshd_exec" -t >/dev/null 2>&1 || fail 70 'sshd syntax validation failed'
+keyonly_check_unconditional_policy "$sshd_exec" || fail 60 'conditional SSH policy requires manual review'
 effective="$($sshd_exec -T 2>/dev/null)" || fail 70 'effective sshd settings could not be read'
 value_for() { awk -v wanted="$1" '$1 == wanted { print $2; exit }' <<< "$effective"; }
 pubkey="$(value_for pubkeyauthentication)"

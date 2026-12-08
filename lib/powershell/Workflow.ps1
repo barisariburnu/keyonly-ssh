@@ -10,25 +10,26 @@ function Initialize-KeyOnlyWorkflow {
 
 function Invoke-KeyOnlyRemoteScript {
     param([hashtable]$Config, [string]$KnownHosts, [string]$ScriptName, [string[]]$Arguments, [switch]$Privileged)
-    $token = New-KeyOnlyRemoteToken
-    $remoteName = ".keyonly-script-$token"
     $localPath = Join-Path $script:KeyOnlyRoot "lib\remote\$ScriptName"
-    Copy-KeyOnlyToRemote -Config $Config -KnownHosts $KnownHosts -LocalPath $localPath -RemotePath $remoteName | Out-Null
     foreach ($argument in $Arguments) {
         if ($argument -cnotmatch '^[A-Za-z0-9_./:-]+$') { throw 'Unsafe remote argument.' }
     }
-    $prefix = if ($Privileged) { 'sudo ' } else { '' }
-    $command = "${prefix}bash `"`$HOME/$remoteName`" " + ($Arguments -join ' ')
-    try {
-        return @(Invoke-KeyOnlySsh -Config $Config -KnownHosts $KnownHosts -Command $command -AllocateTty:$Privileged -PreserveExitCode) -join "`n"
-    } finally {
-        try { Invoke-KeyOnlySsh -Config $Config -KnownHosts $KnownHosts -Command "rm -f `"`$HOME/$remoteName`"" | Out-Null } catch {}
-    }
+    $policyPath = Join-Path $script:KeyOnlyRoot 'lib\remote\policy-linux.sh'
+    $transactionPath = Join-Path $script:KeyOnlyRoot 'lib\remote\transaction-linux.sh'
+    $body = ((@($policyPath, $transactionPath, $localPath) | ForEach-Object {
+        [IO.File]::ReadAllText($_)
+    }) -join "`n").Replace("`r`n", "`n")
+    $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($body))
+    $prefix = if ($Privileged) { '/usr/bin/sudo /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ' } else { '' }
+    $command = "${prefix}/bin/bash -o pipefail -c 'printf %s $payload | /usr/bin/base64 -d | /bin/bash -s -- " + ($Arguments -join ' ') + "'"
+    return @(Invoke-KeyOnlySsh -Config $Config -KnownHosts $KnownHosts -Command $command -AllocateTty:$Privileged -PreserveExitCode) -join "`n"
 }
 
 function Get-KeyOnlyAudit {
-    param([hashtable]$Config, [string]$KnownHosts)
-    $text = Invoke-KeyOnlyRemoteScript -Config $Config -KnownHosts $KnownHosts -ScriptName 'audit-linux.sh' -Arguments @('--target-user', [string]$Config.KEYONLY_USER) -Privileged
+    param([hashtable]$Config, [string]$KnownHosts, [switch]$ForRollback)
+    $auditArguments = @('--require-live-service', '--target-user', [string]$Config.KEYONLY_USER)
+    if ($ForRollback) { $auditArguments += '--for-rollback' }
+    $text = Invoke-KeyOnlyRemoteScript -Config $Config -KnownHosts $KnownHosts -ScriptName 'audit-linux.sh' -Arguments $auditArguments -Privileged
     $values = @{}
     foreach ($line in ($text -split "`r?`n")) { if ($line -cmatch '^(?<k>[A-Z_]+)=(?<v>[^\r\n]*)$') { $values[$matches.k] = $matches.v } }
     if ($values.INCLUDE_LAYOUT -ne 'supported' -or $values.SERVICE_NAME -notin @('ssh.service','sshd.service') -or $values.SSHD_BIN -notin @('/usr/sbin/sshd','/sbin/sshd')) {
@@ -85,10 +86,33 @@ function Install-KeyOnlyKey {
 function Invoke-KeyOnlyApply {
     param([hashtable]$Config, [switch]$Json)
     $known = Initialize-KeyOnlyWorkflow $Config; Invoke-KeyOnlySsh $Config $known 'true' | Out-Null; $audit = Get-KeyOnlyAudit $Config $known
-    $text = Invoke-KeyOnlyRemoteScript $Config $known 'apply-linux.sh' @('--service',$audit.Values.SERVICE_NAME,'--sshd-bin',$audit.Values.SSHD_BIN,'--backup-root',$Config.KEYONLY_BACKUP_ROOT) -Privileged
-    if ($text -notmatch '(?m)^BACKUP_ID=(?<id>[0-9]{8}-[0-9]{6}-[0-9a-f]{6})\r?$') { throw 'Apply did not return a backup ID.' }
-    $script:KeyOnlyBackupId = $matches.id
-    Write-KeyOnlyReport $Config 'apply' 'success' @{ BACKUP_ID=$script:KeyOnlyBackupId } -Json:$Json | Out-Host
+    $transactionId = New-KeyOnlyRemoteToken
+    $backupId = $null
+    try {
+        $text = Invoke-KeyOnlyRemoteScript $Config $known 'apply-linux.sh' @(
+            '--service', $audit.Values.SERVICE_NAME, '--sshd-bin', $audit.Values.SSHD_BIN,
+            '--backup-root', $Config.KEYONLY_BACKUP_ROOT, '--transaction-id', $transactionId
+        ) -Privileged
+        if ($text -notmatch '(?m)^BACKUP_ID=(?<id>[0-9]{8}-[0-9]{6}-[0-9a-f]{6})\r?$') {
+            throw (New-KeyOnlyTransportException 70 'Apply did not return a backup ID.')
+        }
+        $backupId = $matches.id
+        try { Invoke-KeyOnlySsh $Config $known 'true' | Out-Null }
+        catch { throw (New-KeyOnlyTransportException 80 'Fresh SSH key login failed after reload.') }
+        Test-KeyOnlyPasswordRejected $Config $known | Out-Null
+        Invoke-KeyOnlyRemoteScript $Config $known 'finish-linux.sh' @('commit', $transactionId) -Privileged | Out-Null
+    } catch {
+        $failure = $_
+        try {
+            Invoke-KeyOnlyRemoteScript $Config $known 'finish-linux.sh' @('abort', $transactionId) -Privileged | Out-Null
+        } catch {
+            Write-Warning 'Immediate rollback could not be confirmed. A staged change has a server-side rollback timer.'
+            if ($backupId) { Write-Warning "Backup ID $backupId" }
+        }
+        throw $failure
+    }
+    $script:KeyOnlyBackupId = $backupId
+    Write-KeyOnlyReport $Config 'apply' 'success' @{ BACKUP_ID=$backupId; KEY_LOGIN='success'; PASSWORD_AUTH_REJECTED='true' } -Json:$Json | Out-Host
 }
 
 function Test-KeyOnlyState {
@@ -103,14 +127,14 @@ function Invoke-KeyOnlyHarden {
     param([hashtable]$Config, [switch]$Yes, [switch]$Json)
     $known = Initialize-KeyOnlyWorkflow $Config
     try { Invoke-KeyOnlySsh $Config $known 'true' | Out-Null } catch { Install-KeyOnlyKey $Config | Out-Null }
-    Invoke-KeyOnlyApply $Config | Out-Null; Test-KeyOnlyState $Config | Out-Null
-    Write-KeyOnlyReport $Config 'harden' 'success' @{ BACKUP_ID=$script:KeyOnlyBackupId; PASSWORD_AUTH_REJECTED='true' } -Json:$Json | Out-Host
+    Invoke-KeyOnlyApply $Config | Out-Null
+    Write-KeyOnlyReport $Config 'harden' 'success' @{ BACKUP_ID=$script:KeyOnlyBackupId; KEY_LOGIN='success'; PASSWORD_AUTH_REJECTED='true' } -Json:$Json | Out-Host
     Remove-KeyOnlyBackups $Config -KnownHosts $known -BackupId $script:KeyOnlyBackupId -Yes:$Yes
 }
 
 function Invoke-KeyOnlyRollback {
     param([hashtable]$Config, [string]$BackupId, [switch]$Json)
-    $known = Initialize-KeyOnlyWorkflow $Config; $audit = Get-KeyOnlyAudit $Config $known
+    $known = Initialize-KeyOnlyWorkflow $Config; $audit = Get-KeyOnlyAudit $Config $known -ForRollback
     Invoke-KeyOnlyRemoteScript $Config $known 'rollback-linux.sh' @('--service',$audit.Values.SERVICE_NAME,'--sshd-bin',$audit.Values.SSHD_BIN,'--backup-root',$Config.KEYONLY_BACKUP_ROOT,'--backup-id',$BackupId) -Privileged | Out-Null
     Invoke-KeyOnlySsh $Config $known 'true' | Out-Null
     Write-KeyOnlyReport $Config 'rollback' 'success' @{ BACKUP_ID=$BackupId } -Json:$Json | Out-Host

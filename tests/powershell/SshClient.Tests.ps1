@@ -52,6 +52,9 @@ exit /b 0
     Copy-KeyOnlyToRemote -Config $config -KnownHosts $knownHosts -LocalPath $config.KEYONLY_PUBLIC_KEY_PATH -RemotePath '/tmp/key with spaces.pub'
 
     $log = Get-Content -Raw -LiteralPath $fakeLog
+    if ([regex]::Matches($log, '(?m)^(ssh|scp) .*?-F .*?GlobalKnownHostsFile=none .*?ControlPath=none .*?HostKeyAlgorithms=ssh-ed25519').Count -ne 2) {
+        throw 'SSH and SCP did not isolate host trust and disable connection sharing'
+    }
     foreach ($needle in @('ssh-keyscan -p 2222 -T 7 -t ed25519 example.test', 'StrictHostKeyChecking=yes', 'IdentitiesOnly=yes', 'BatchMode=yes', 'PreferredAuthentications=publickey', 'PasswordAuthentication=no', 'client key', '/tmp/key with spaces.pub')) {
         if (-not $log.Contains($needle)) { throw "missing recorded argument: $needle" }
     }

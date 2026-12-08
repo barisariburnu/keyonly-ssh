@@ -47,6 +47,13 @@ run_install "$TARGET_HOME/.keyonly-upload.two"
 [[ ! -e "$TARGET_HOME/.keyonly-upload.two" ]]
 [[ "$(grep -c '^' "$TARGET_HOME/.ssh/authorized_keys")" == 1 ]]
 
+restricted="$TARGET_HOME/.ssh/authorized_keys"
+printf 'restrict,command="printf allowed" %s\n' "$(cat "$TMP/key.pub")" > "$restricted"
+awk '{print $1, $2, "changed-comment"}' "$TMP/key.pub" > "$TARGET_HOME/.keyonly-upload.restricted"
+run_install "$TARGET_HOME/.keyonly-upload.restricted" | grep -qx 'KEY_STATUS=present'
+[[ "$(grep -c '^' "$restricted")" == 1 ]]
+grep -q '^restrict,command=' "$restricted"
+
 printf 'not-a-public-key\n' > "$TARGET_HOME/.keyonly-upload.bad"
 if run_install "$TARGET_HOME/.keyonly-upload.bad" >/dev/null 2>&1; then
   echo 'malformed key unexpectedly accepted' >&2

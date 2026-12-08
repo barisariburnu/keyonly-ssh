@@ -34,6 +34,7 @@ source "$KEYONLY_ROOT/lib/bash/dotenv.sh"
 source "$KEYONLY_ROOT/lib/bash/ssh-client.sh"
 source "$KEYONLY_ROOT/lib/bash/workflow.sh"
 load_keyonly_env "$env_file" || exit 10
+KEYONLY_RUNTIME_DIR=''
 export KEYONLY_ROOT KEYONLY_ASSUME_YES KEYONLY_JSON
 
 case "$command_name" in

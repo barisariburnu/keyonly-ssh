@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 PATH='/usr/sbin:/usr/bin:/sbin:/bin'
+if ! declare -F keyonly_check_unconditional_policy >/dev/null; then
+  # shellcheck source=lib/remote/policy-linux.sh
+  source "${BASH_SOURCE[0]%/*}/policy-linux.sh"
+fi
 
 fail() {
   printf 'KeyOnly SSH audit: %s\n' "$2" >&2
   exit "$1"
 }
 
-target_user=''
+target_user=''; for_rollback=0; require_live=0
 while (( $# > 0 )); do
   case "$1" in
     --target-user)
@@ -15,6 +19,8 @@ while (( $# > 0 )); do
       target_user="$2"
       shift 2
       ;;
+    --for-rollback) for_rollback=1; shift ;;
+    --require-live-service) require_live=1; shift ;;
     *) fail 20 "unknown argument: $1" ;;
   esac
 done
@@ -71,6 +77,12 @@ if awk '
 fi
 
 "$sshd_exec" -t >/dev/null 2>&1 || fail 50 'sshd syntax validation failed'
+if (( for_rollback == 0 )); then
+  if (( require_live == 1 )); then
+    keyonly_check_live_service "$systemctl_exec" "$service_name" "$sshd_exec" || fail 60 'SSH listener or startup options require manual review'
+  fi
+  keyonly_check_unconditional_policy "$sshd_exec" || fail 60 'conditional SSH policy requires manual review'
+fi
 effective="$($sshd_exec -T 2>/dev/null)" || fail 50 'effective sshd configuration could not be read'
 effective_value() {
   local name="$1"

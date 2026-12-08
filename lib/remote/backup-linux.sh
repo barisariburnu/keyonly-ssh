@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 PATH='/usr/sbin:/usr/bin:/sbin:/bin'
+if ! declare -F keyonly_transaction_lock >/dev/null; then
+  # shellcheck source=lib/remote/transaction-linux.sh
+  source "${BASH_SOURCE[0]%/*}/transaction-linux.sh"
+fi
 
 fail() { printf 'KeyOnly SSH backup management: %s\n' "$2" >&2; exit "$1"; }
 valid_backup_root() {
@@ -41,6 +45,10 @@ if [[ "${KEYONLY_TEST_MODE:-0}" == 1 ]]; then
 else
   (( EUID == 0 )) || fail 40 'root privileges are required'
   fs_root=''; backup_root="$backup_root_arg"
+fi
+keyonly_transaction_lock "$fs_root/run/keyonly-ssh" || fail 90 'could not lock SSH backups'
+if [[ "$subcommand" != list && -e "$fs_root/run/keyonly-ssh/pending" ]]; then
+  fail 90 'backup cleanup must wait for the pending SSH transaction'
 fi
 root_real="$(realpath -e "$backup_root")" || fail 90 'backup root does not exist'
 expected_parent="$(realpath -e "$fs_root/root")" || fail 90 'root parent does not exist'

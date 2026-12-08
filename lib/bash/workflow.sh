@@ -10,37 +10,42 @@ keyonly_prepare_workflow() {
 }
 
 keyonly_remote_command() {
-  local script_name="$1" privileged="$2"
+  local script_name="$1" privileged="$2" argument payload command
   shift 2
-  local command_prefix='' quoted argument
-  [[ "$privileged" == 1 ]] && command_prefix='sudo '
-  printf -v quoted '%q' "\$HOME/$script_name"
-  KEYONLY_REMOTE_COMMAND="${command_prefix}bash $quoted"
+  local script_path="$KEYONLY_ROOT/lib/remote"
+  payload="$(set -o pipefail
+    { cat "$script_path/policy-linux.sh" && printf '\n' &&
+      cat "$script_path/transaction-linux.sh" && printf '\n' && cat "$script_path/$script_name"; } |
+      base64 | tr -d '\r\n'
+  )" || return 20
+  [[ -n "$payload" ]] || return 20
+  command="printf %s $payload | /usr/bin/base64 -d | /bin/bash -s --"
   for argument in "$@"; do
-    printf -v quoted '%q' "$argument"
-    KEYONLY_REMOTE_COMMAND+=" $quoted"
+    [[ "$argument" =~ ^[A-Za-z0-9_./:-]+$ ]] || return 20
+    command+=" $argument"
   done
+  if [[ "$privileged" == 1 ]]; then
+    KEYONLY_REMOTE_COMMAND="/usr/bin/sudo /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -o pipefail -c '$command'"
+  else
+    KEYONLY_REMOTE_COMMAND="/bin/bash -o pipefail -c '$command'"
+  fi
 }
 
 keyonly_run_remote_script() {
   local source_name="$1" privileged="$2"
   shift 2
-  local token remote_name output status
-  token="$(keyonly_remote_token)"
-  remote_name=".keyonly-script-$token"
-  keyonly_scp_to "$KEYONLY_ROOT/lib/remote/$source_name" "$remote_name" || return $?
-  keyonly_remote_command "$remote_name" "$privileged" "$@"
-  set +e
-  if [[ "$privileged" == 1 ]]; then output="$(keyonly_ssh_tty "$KEYONLY_REMOTE_COMMAND")"; status=$?
-  else output="$(keyonly_ssh "$KEYONLY_REMOTE_COMMAND")"; status=$?; fi
-  set -e
-  keyonly_ssh "rm -f \"\$HOME/$remote_name\"" >/dev/null 2>&1 || true
-  (( status == 0 )) || return "$status"
+  local output
+  keyonly_remote_command "$source_name" "$privileged" "$@" || return $?
+  if [[ "$privileged" == 1 ]]; then
+    output="$(keyonly_ssh_tty "$KEYONLY_REMOTE_COMMAND")" || return $?
+  else
+    output="$(keyonly_ssh "$KEYONLY_REMOTE_COMMAND")" || return $?
+  fi
   printf '%s\n' "$output" | tr -d '\r'
 }
 
 keyonly_audit_values() {
-  KEYONLY_AUDIT_OUTPUT="$(keyonly_run_remote_script audit-linux.sh 1 --target-user "${KEYONLY_CONFIG[KEYONLY_USER]}")" || return $?
+  KEYONLY_AUDIT_OUTPUT="$(keyonly_run_remote_script audit-linux.sh 1 --require-live-service --target-user "${KEYONLY_CONFIG[KEYONLY_USER]}" "$@")" || return $?
   KEYONLY_SERVICE="$(awk -F= '$1=="SERVICE_NAME" {print $2}' <<< "$KEYONLY_AUDIT_OUTPUT")"
   KEYONLY_SSHD_BIN="$(awk -F= '$1=="SSHD_BIN" {print $2}' <<< "$KEYONLY_AUDIT_OUTPUT")"
   [[ "$KEYONLY_SERVICE" == ssh.service || "$KEYONLY_SERVICE" == sshd.service ]] || return 60
@@ -116,10 +121,29 @@ keyonly_cmd_apply() {
   keyonly_prepare_workflow || return $?
   keyonly_ssh true >/dev/null || return 40
   keyonly_audit_values || return $?
-  KEYONLY_APPLY_OUTPUT="$(keyonly_run_remote_script apply-linux.sh 1 --service "$KEYONLY_SERVICE" --sshd-bin "$KEYONLY_SSHD_BIN" --backup-root "${KEYONLY_CONFIG[KEYONLY_BACKUP_ROOT]}")" || return $?
+  local transaction_id status=0
+  KEYONLY_BACKUP_ID=''
+  transaction_id="$(keyonly_remote_token)" || return 20
+  keyonly_stage_and_verify "$transaction_id" || status=$?
+  if (( status != 0 )); then
+    if ! keyonly_run_remote_script finish-linux.sh 1 abort "$transaction_id" >/dev/null; then
+      printf '%s\n' 'KeyOnly SSH: immediate rollback could not be confirmed. A staged change has a server-side rollback timer.' >&2
+      if [[ -n "${KEYONLY_BACKUP_ID:-}" ]]; then printf 'BACKUP_ID=%s\n' "$KEYONLY_BACKUP_ID" >&2; fi
+    fi
+    return "$status"
+  fi
+  keyonly_write_report apply success "$KEYONLY_APPLY_OUTPUT"$'\nKEY_LOGIN=success\nPASSWORD_AUTH_REJECTED=true'
+}
+
+keyonly_stage_and_verify() {
+  local transaction_id="$1"
+  KEYONLY_APPLY_OUTPUT="$(keyonly_run_remote_script apply-linux.sh 1 --service "$KEYONLY_SERVICE" --sshd-bin "$KEYONLY_SSHD_BIN" \
+    --backup-root "${KEYONLY_CONFIG[KEYONLY_BACKUP_ROOT]}" --transaction-id "$transaction_id")" || return $?
   KEYONLY_BACKUP_ID="$(awk -F= '$1=="BACKUP_ID" {print $2}' <<< "$KEYONLY_APPLY_OUTPUT")"
   [[ "$KEYONLY_BACKUP_ID" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$ ]] || return 70
-  keyonly_write_report apply success "$KEYONLY_APPLY_OUTPUT"
+  keyonly_ssh true >/dev/null || return 80
+  keyonly_password_auth_rejected || return 81
+  keyonly_run_remote_script finish-linux.sh 1 commit "$transaction_id" >/dev/null
 }
 
 keyonly_cmd_verify() {
@@ -155,16 +179,15 @@ keyonly_cmd_harden() {
   if ! keyonly_ssh true >/dev/null 2>&1; then keyonly_cmd_install_key >/dev/null || return $?; fi
   keyonly_audit_values || return $?
   keyonly_cmd_apply >/dev/null || return $?
-  keyonly_cmd_verify >/dev/null || return $?
   keyonly_public_fingerprint || return $?
-  keyonly_write_report harden success "BACKUP_ID=$KEYONLY_BACKUP_ID" || return $?
+  keyonly_write_report harden success "BACKUP_ID=$KEYONLY_BACKUP_ID"$'\nKEY_LOGIN=success\nPASSWORD_AUTH_REJECTED=true' || return $?
   keyonly_cleanup_after_success
 }
 
 keyonly_cmd_rollback() {
   local backup_id="$1"
   keyonly_prepare_workflow || return $?
-  keyonly_audit_values || return $?
+  keyonly_audit_values --for-rollback || return $?
   local output
   output="$(keyonly_run_remote_script rollback-linux.sh 1 --service "$KEYONLY_SERVICE" --sshd-bin "$KEYONLY_SSHD_BIN" --backup-root "${KEYONLY_CONFIG[KEYONLY_BACKUP_ROOT]}" --backup-id "$backup_id")" || return $?
   keyonly_ssh true >/dev/null || return 80

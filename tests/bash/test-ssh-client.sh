@@ -32,6 +32,10 @@ name="${0##*/}"
 printf '%s' "$name" >> "$KEYONLY_FAKE_LOG"
 printf ' <%s>' "$@" >> "$KEYONLY_FAKE_LOG"
 printf '\n' >> "$KEYONLY_FAKE_LOG"
+if [[ "$name" == ssh && " $* " == *' PubkeyAuthentication=no '* ]]; then
+  printf 'operator@example.test: Permission denied (%s).\r\n' "${KEYONLY_FAKE_METHODS:-publickey}" >&2
+  exit 255
+fi
 EOF
   chmod +x "$FAKE_BIN/$command_name"
 done
@@ -61,12 +65,18 @@ keyonly_scp_to "$ROOT/tests/fixtures/files/client key.pub" '/tmp/key with spaces
 
 grep -Fq -- 'ssh-keyscan <-p> <2222> <-T> <7> <-t> <ed25519> <example.test>' "$FAKE_LOG"
 grep -Fq -- '<StrictHostKeyChecking=yes>' "$FAKE_LOG"
+[[ "$(grep -cE '^(ssh|scp) .*<-F>.*<GlobalKnownHostsFile=none>.*<ControlPath=none>.*<HostKeyAlgorithms=ssh-ed25519>' "$FAKE_LOG")" == 2 ]]
 grep -Fq -- '<IdentitiesOnly=yes>' "$FAKE_LOG"
 grep -Fq -- '<BatchMode=yes>' "$FAKE_LOG"
 grep -Fq -- '<PreferredAuthentications=publickey>' "$FAKE_LOG"
 grep -Fq -- '<PasswordAuthentication=no>' "$FAKE_LOG"
 grep -Fq -- "<$ROOT/tests/fixtures/files/client key>" "$FAKE_LOG"
 grep -Fq -- '<operator@example.test:/tmp/key with spaces.pub>' "$FAKE_LOG"
+keyonly_password_auth_rejected
+if KEYONLY_FAKE_METHODS=publickey,password keyonly_password_auth_rejected; then
+  echo 'probe accepted an advertised password method' >&2
+  exit 1
+fi
 
 KEYONLY_CONFIG[KEYONLY_HOST]='2001:db8::10'
 keyonly_ssh true

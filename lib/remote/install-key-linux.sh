@@ -88,7 +88,35 @@ fi
 
 key_status='present'
 complete_key="$(< "$uploaded_key")"
-if ! grep -qxF -- "$complete_key" "$authorized_keys"; then
+# authorized_keys puts options in one field, with whitespace allowed inside
+# double quotes. Only inspect the key fields, never options or comments.
+matches_key="$(awk -v type="$key_type" -v blob="$key_data" '
+  BEGIN { sub(/=+$/, "", blob) }
+  /^[[:space:]]*(#|$)/ { next }
+  {
+    record=$0
+    sub(/^[[:space:]]+/, "", record)
+    split(record, field, /[[:space:]]+/)
+    if (field[1] != type) {
+      quoted=0
+      for (i=1; i<=length(record); i++) {
+        ch=substr(record, i, 1)
+        if (quoted && ch == "\\" && substr(record, i+1, 1) == "\"") i++
+        else if (ch == "\"") quoted=!quoted
+        else if (!quoted && ch ~ /[[:space:]]/) break
+      }
+      record=substr(record, i)
+      sub(/^[[:space:]]+/, "", record)
+      split(record, field, /[[:space:]]+/)
+    }
+    sub(/=+$/, "", field[2])
+    if (field[1] == type && field[2] == blob) { print "yes"; exit }
+  }
+' "$authorized_keys")" || fail 20 'could not inspect existing authorized keys'
+if [[ "$matches_key" != yes ]]; then
+  if [[ -s "$authorized_keys" && -n "$(tail -c 1 -- "$authorized_keys")" ]]; then
+    printf '\n' >> "$authorized_keys" || fail 20 'could not separate the authorized key record'
+  fi
   printf '%s\n' "$complete_key" >> "$authorized_keys" || fail 20 'could not append authorized key'
   key_status='installed'
 fi
